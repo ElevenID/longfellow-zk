@@ -19,18 +19,20 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
+#include <iterator>
 #include <string>
 
-#include "file/base/helpers.h"
-#include "file/base/options.h"
-#include "file/base/path.h"
 #include "circuits/mdoc/mdoc_examples.h"
 #include "circuits/mdoc/mdoc_test_attributes.h"
 #include "circuits/mdoc/mdoc_zk.h"
 #include "util/crypto.h"
 #include "util/log.h"
-#include "testing/base/public/gmock.h"
 #include "gtest/gtest.h"
+
+#ifndef MDOC_CIRCUITS_DIR
+#define MDOC_CIRCUITS_DIR "circuits/mdoc/circuits"
+#endif
 
 namespace proofs {
 namespace {
@@ -44,7 +46,7 @@ TEST(ZkSpecTest, FindZkSpec) {
 
   const ZkSpecStruct* found_zk_spec =
       find_zk_spec("longfellow-libzk-v1", zk_spec.circuit_hash);
-  EXPECT_NE(found_zk_spec, nullptr);
+  ASSERT_NE(found_zk_spec, nullptr);
   EXPECT_EQ(found_zk_spec->system, zk_spec.system);
   EXPECT_EQ(found_zk_spec->circuit_hash, zk_spec.circuit_hash);
   EXPECT_EQ(found_zk_spec->num_attributes, zk_spec.num_attributes);
@@ -69,13 +71,16 @@ void test_circuit_hash(size_t num_attributes) {
     }
   }
 
-  uint8_t* circuit;
-  size_t circuit_len;
+  ASSERT_NE(zk_spec, nullptr);
+  uint8_t* circuit = nullptr;
+  size_t circuit_len = 0;
   auto ret = generate_circuit(zk_spec, &circuit, &circuit_len);
-  EXPECT_EQ(ret, CIRCUIT_GENERATION_SUCCESS);
+  ASSERT_EQ(ret, CIRCUIT_GENERATION_SUCCESS);
 
   uint8_t cid[kSHA256DigestSize];
-  EXPECT_TRUE(circuit_id(cid, circuit, circuit_len, zk_spec));
+  const bool valid_id = circuit_id(cid, circuit, circuit_len, zk_spec);
+  free(circuit);
+  ASSERT_TRUE(valid_id);
 
   char buf[kSHA256DigestSize * 2 + 1] = {};
   hex_to_str(buf, cid, kSHA256DigestSize);
@@ -88,9 +93,6 @@ void test_circuit_hash(size_t num_attributes) {
       break;
     }
   }
-  // Must use free because generate_circuit is a pure C library that allocates
-  // with malloc.
-  free(circuit);
   EXPECT_TRUE(found);
 }
 
@@ -111,10 +113,12 @@ TEST(ZkSpecTest, CorrectSpecFor4Attributes) { test_circuit_hash(4); }
 
 void test_proof_creation_and_verification(const ZkSpecStruct& zk_spec) {
   // Read the circuit file from circuits/hash.
-  auto cp = file::JoinPath("circuits/mdoc/circuits/",
-                           zk_spec.circuit_hash);
-  std::string circuit_bytes;
-  EXPECT_OK(file::GetContents(cp, &circuit_bytes, file::Defaults()));
+  std::string cp = std::string(MDOC_CIRCUITS_DIR) + "/" + zk_spec.circuit_hash;
+  std::ifstream in(cp, std::ios::binary);
+  ASSERT_TRUE(in.is_open()) << "Failed to open circuit file: " << cp;
+  std::string circuit_bytes((std::istreambuf_iterator<char>(in)),
+                            std::istreambuf_iterator<char>());
+  ASSERT_FALSE(circuit_bytes.empty());
 
   const MdocTests* test = &mdoc_tests[0];
   RequestedAttribute claims[4] = {test::age_over_18,
@@ -131,7 +135,7 @@ void test_proof_creation_and_verification(const ZkSpecStruct& zk_spec) {
         test->mdoc_size, test->pkx.as_pointer, test->pky.as_pointer,
         test->transcript, test->transcript_size, claims, zk_spec.num_attributes,
         (const char*)test->now, &zkproof, &proof_len, &zk_spec);
-    EXPECT_EQ(ret, MDOC_PROVER_SUCCESS);
+    ASSERT_EQ(ret, MDOC_PROVER_SUCCESS);
   }
   {
     log(INFO, "starting verifier");
