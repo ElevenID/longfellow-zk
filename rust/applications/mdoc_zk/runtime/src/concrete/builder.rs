@@ -14,7 +14,7 @@
 
 #[cfg(feature = "prover")]
 use core_algebra::AlgebraicField;
-use core_algebra::{Nat, SerializableField, SupportsU128Conversions};
+use core_algebra::{Nat, SupportsU128Conversions};
 use runtime_algebra::{gf2_128::Gf2_128Field, p256::P256Field};
 use zeroize::{Zeroize, Zeroizing};
 
@@ -340,13 +340,6 @@ impl AssignmentBuilder<'_, P256Field> {
     #[cfg(feature = "prover")]
     pub fn push_plucked_128_legacy(&mut self, val: u128) {
         self.push_value_plucked_legacy::<{ K_SIG_MAC_BIT_PLUCKER }, 128>(val);
-    }
-
-    pub fn push_nat_elt<const W_NAT: usize, N: Nat<W_NAT>>(&mut self, val: &N) {
-        let mut bytes = Zeroizing::new(val.to_bytes_le());
-        bytes.resize(32, 0);
-        let el = self.field.bytes_to_element(&bytes).unwrap();
-        self.push_buffer(el);
     }
 }
 

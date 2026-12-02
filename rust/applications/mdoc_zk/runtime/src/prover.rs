@@ -21,7 +21,10 @@ use runtime_random::{RandomEngine, Transcript};
 use runtime_zk::ZkProver;
 use zeroize::Zeroizing;
 
-use crate::{attribute::RequestedAttribute, MdocProverErrorCode, ZkSpecStruct};
+use crate::{
+    attribute::RequestedAttribute, concrete::legacy::public::public_inputs_fit,
+    MdocProverErrorCode, ZkSpecStruct,
+};
 
 #[allow(clippy::too_many_arguments)]
 pub fn run_mdoc_prover(
@@ -78,6 +81,8 @@ pub fn run_mdoc_prover_inner<RNG: RandomEngine>(
                 return Err(MdocProverErrorCode::UnsupportedAttribute);
             }
         }
+    } else if !public_inputs_fit(version, attrs, now) {
+        return Err(MdocProverErrorCode::InvalidInput);
     }
 
     let p256 = P256Field::new();

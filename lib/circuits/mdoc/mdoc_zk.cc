@@ -672,31 +672,32 @@ MdocVerifierErrorCode run_mdoc_verifier(
   const f2_p256 p256_2(p256_base);
 
   // Parse circuits from cached byte representation.
-  std::vector<uint8_t> bytes;
-  size_t full_size = decompress(bytes, bcp, bcsz);
-  if (full_size == 0) {
-    return MDOC_VERIFIER_CIRCUIT_PARSING_FAILURE;
-  }
+  std::unique_ptr<Circuit<Fp256Base>> c_sig;
+  std::unique_ptr<Circuit<f_128>> c_hash;
+  {
+    // The parsed circuits own their data. Release the decompressed bytes
+    // before allocating proof buffers.
+    std::vector<uint8_t> bytes;
+    size_t full_size = decompress(bytes, bcp, bcsz);
+    if (full_size == 0) {
+      return MDOC_VERIFIER_CIRCUIT_PARSING_FAILURE;
+    }
 
-  // For now, we are not using the ZKSpec version anywhere and assuming no
-  // backwards compatibility. As soon as we have a use case for it, we have to
-  // pass the ZkSpecStruct to all required downstream functions.
-  log(INFO, "bytes len: %zu", full_size);
+    log(INFO, "bytes len: %zu", full_size);
+    ReadBuffer rb_circuit(bytes.data(), full_size);
+    CircuitReader<Fp256Base> cr_s(p256_base, P256_ID);
+    c_sig = cr_s.from_bytes(rb_circuit, enforce_circuit_id_in_verifier);
+    if (c_sig == nullptr) {
+      log(ERROR, "signature circuit could not be parsed");
+      return MDOC_VERIFIER_CIRCUIT_PARSING_FAILURE;
+    }
 
-  ReadBuffer rb_circuit(bytes.data(), full_size);
-  CircuitReader<Fp256Base> cr_s(p256_base, P256_ID);
-  auto c_sig = cr_s.from_bytes(rb_circuit, enforce_circuit_id_in_verifier);
-  if (c_sig == nullptr) {
-    log(ERROR, "signature circuit could not be parsed");
-    return MDOC_VERIFIER_CIRCUIT_PARSING_FAILURE;
-  }
-
-  CircuitReader<f_128> cr_h(Fs, GF2_128_ID);
-  auto c_hash = cr_h.from_bytes(rb_circuit, enforce_circuit_id_in_verifier);
-
-  if (c_hash == nullptr) {
-    log(ERROR, "circuit could not be parsed");
-    return MDOC_VERIFIER_CIRCUIT_PARSING_FAILURE;
+    CircuitReader<f_128> cr_h(Fs, GF2_128_ID);
+    c_hash = cr_h.from_bytes(rb_circuit, enforce_circuit_id_in_verifier);
+    if (c_hash == nullptr) {
+      log(ERROR, "circuit could not be parsed");
+      return MDOC_VERIFIER_CIRCUIT_PARSING_FAILURE;
+    }
   }
   log(INFO, "circuit created. h[in:%zu], s[in:%zu]", c_hash->ninputs,
       c_sig->ninputs);

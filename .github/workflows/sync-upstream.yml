@@ -69,16 +69,30 @@ jobs:
           git switch --force-create automation/sync-upstream origin/main
 
           merge_output="$(mktemp)"
+          trap 'rm -f "$merge_output"' EXIT
           if ! git merge-tree --write-tree --messages --name-only \
             --merge-base="$LAST_SYNCED" origin/main upstream/main >"$merge_output" 2>&1; then
-            conflicts="$(tail -n +2 "$merge_output" | head -n 100)"
-            gh label create upstream-sync --color 1d76db --description "Automated upstream synchronization" --force
-            existing=$(gh issue list --state open --label upstream-sync --search "Longfellow upstream sync conflict in:title" --json number --jq '.[0].number // empty')
-            body=$(printf 'The weekly sync could not apply changes after `%s` from `google/longfellow-zk:main` to the ElevenID fork.\n\nMerge diagnostics:\n```\n%s\n```\n\nResolve the conflict on a reviewed branch; do not bypass the fork security workflows.' "$LAST_SYNCED" "$conflicts")
-            if [[ -n "$existing" ]]; then
-              gh issue comment "$existing" --body "$body"
+            echo "::error::Upstream reconciliation failed. See the job summary for Git diagnostics."
+            {
+              printf '### Upstream reconciliation failed\n\nBase: `%s`\n\nUpstream: `%s`\n\n' "$LAST_SYNCED" "$UPSTREAM_COMMIT"
+              sed -n '1,100s/^/    /p' "$merge_output"
+            } >> "$GITHUB_STEP_SUMMARY"
+
+            title="Longfellow upstream sync conflict"
+            body=$(printf 'Reconciliation from `%s` through `%s` needs review. See the Git diagnostics in the [workflow run](%s/%s/actions/runs/%s).' \
+              "$LAST_SYNCED" "$UPSTREAM_COMMIT" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID")
+            if existing=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open \
+              --search "\"$title\" in:title" --json number,title \
+              --jq 'map(select(.title == "Longfellow upstream sync conflict")) | .[0].number // empty'); then
+              if [[ -n "$existing" ]]; then
+                gh issue comment "$existing" --repo "$GITHUB_REPOSITORY" --body "$body" ||
+                  echo "::warning::Could not comment on the reconciliation issue."
+              else
+                gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" --body "$body" ||
+                  echo "::warning::Could not open a reconciliation issue."
+              fi
             else
-              gh issue create --title "Longfellow upstream sync conflict" --label upstream-sync --body "$body"
+              echo "::warning::Could not look up the reconciliation issue."
             fi
             exit 1
           fi
@@ -107,11 +121,10 @@ jobs:
           BEHIND: ${{ steps.drift.outputs.behind }}
         shell: bash
         run: |
-          gh label create upstream-sync --color 1d76db --description "Automated upstream synchronization" --force
           number=$(gh pr list --state open --head automation/sync-upstream --json number --jq '.[0].number // empty')
           body=$(printf 'Automated reviewed synchronization from `google/longfellow-zk:main`.\n\nUpstream commits: %s\n\nThe ElevenID workflow policy is preserved. Merge only after the complete CMake, Sage, security, and organization-quality checks pass.' "$BEHIND")
           if [[ -n "$number" ]]; then
-            gh pr edit "$number" --title "Sync with upstream google/longfellow-zk" --body "$body" --add-label upstream-sync
+            gh pr edit "$number" --title "Sync with upstream google/longfellow-zk" --body "$body"
           else
-            gh pr create --base main --head automation/sync-upstream --title "Sync with upstream google/longfellow-zk" --body "$body" --label upstream-sync
+            gh pr create --base main --head automation/sync-upstream --title "Sync with upstream google/longfellow-zk" --body "$body"
           fi
