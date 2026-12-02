@@ -21,6 +21,7 @@ use runtime_random::{transcript::Transcript, RandomEngine};
 use runtime_zk::ZkVerifier;
 
 use crate::{
+    concrete::legacy::public::public_inputs_fit,
     push_input_hash, push_input_sig,
     utils::{circuit_supports, parse_pk_coordinate, same_namespace},
     MdocProof, MdocProofGeometry, MdocVerifierErrorCode, RequestedAttribute, ZkSpecStruct,
@@ -80,15 +81,8 @@ pub fn run_mdoc_verifier_inner(
                 return Err(MdocVerifierErrorCode::UnsupportedAttribute);
             }
         }
-    } else {
-        // For prior versions (version < 8), doc_type and namespace checks are not supported by the
-        // circuit to save constraints. Instead, the external verifier computes the ISO
-        // 18013-5 standard DeviceAuthentication / COSE_Sign1 transcript hash (which
-        // incorporates `doc_type` and the session transcript) and feeds the resulting
-        // digest (`e2_val`) as a public input into the signature verification circuit. In
-        // current circuits (version >= 8), doc_type and namespaces are supported by the
-        // circuit directly as public inputs: in addition to checking the transcript
-        // hash, the circuit asserts that the doc_type is the one stored in the document.
+    } else if !public_inputs_fit(version, attrs, now) {
+        return Err(MdocVerifierErrorCode::InvalidInput);
     }
 
     let p256 = P256Field::new();
@@ -185,6 +179,8 @@ pub fn run_mdoc_verifier_inner(
     let pk_y_elt =
         parse_pk_coordinate(pky, &p256).map_err(|_| MdocVerifierErrorCode::InvalidInput)?;
 
+    // Before v8, the circuit relies on the verifier's transcript hash to
+    // bind the session transcript and document type.
     let digest = mdoc_zk_circuits::cbor::transcript::compute_transcript_hash(transcript, doc_type);
     let e2_val = runtime_algebra::RuntimeNat::<4>::from_bytes_be(&digest);
 

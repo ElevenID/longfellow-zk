@@ -12,13 +12,40 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use core_algebra::{AlgebraicField, Nat, SupportsU64Conversions};
+use core_algebra::{AlgebraicField, Nat, SupportsNatConversions, SupportsU64Conversions};
 use runtime_algebra::{
     gf2_128::{Gf2_128, Gf2_128Field},
     p256::{P256Element, P256Field},
+    RuntimeNat,
 };
 
 use crate::{attribute::RequestedAttribute, concrete::builder::AssignmentBuilder};
+
+const TIMESTAMP_BYTES: usize = 20;
+const V7_ID_BYTES: usize = 32;
+const V7_VALUE_BYTES: usize = 64;
+const V6_ATTRIBUTE_BYTES: usize = 96;
+const ELEMENT_VALUE: &[u8] = b"elementValue";
+
+pub(crate) fn public_inputs_fit(version: usize, attrs: &[RequestedAttribute], now: &str) -> bool {
+    now.len() <= TIMESTAMP_BYTES
+        && attrs.iter().all(|attr| {
+            let id_len = attr.id.len();
+            let value_len = attr.cbor_value.len();
+            // All supported identifiers fit into a CBOR text string with a one-
+            // or two-byte header.
+            if id_len >= V6_ATTRIBUTE_BYTES {
+                return false;
+            }
+            let encoded_id_len = id_len + if id_len < 24 { 1 } else { 2 };
+            if version >= 7 {
+                encoded_id_len <= V7_ID_BYTES && value_len <= V7_VALUE_BYTES
+            } else {
+                let prefix_len = encoded_id_len + 1 + ELEMENT_VALUE.len();
+                prefix_len <= V6_ATTRIBUTE_BYTES && value_len <= V6_ATTRIBUTE_BYTES - prefix_len
+            }
+        })
+}
 
 fn push_legacy_input_attrs(
     builder: &mut AssignmentBuilder<'_, Gf2_128Field>,
@@ -32,23 +59,23 @@ fn push_legacy_input_attrs(
             mdoc_zk_circuits::cbor::encode_cbor_string_into(&la.id, &mut vbuf);
 
             builder.push_raw_bytes(&vbuf);
-            builder.push_pad(zero, (32 - vbuf.len()) * 8);
+            builder.push_pad(zero, (V7_ID_BYTES - vbuf.len()) * 8);
 
             let val_slice = &la.cbor_value;
             builder.push_raw_bytes(val_slice);
-            builder.push_pad(zero, (64 - val_slice.len()) * 8);
+            builder.push_pad(zero, (V7_VALUE_BYTES - val_slice.len()) * 8);
 
             builder.push_bits_len((1 + 17 + 1 + la.id.len()) as u64, 8);
             builder.push_bits_len((la.cbor_value.len() + 12 + 1) as u64, 8);
         } else {
             let mut vbuf = Vec::new();
             mdoc_zk_circuits::cbor::encode_cbor_string_into(&la.id, &mut vbuf);
-            mdoc_zk_circuits::cbor::encode_cbor_string_into(b"elementValue", &mut vbuf);
+            mdoc_zk_circuits::cbor::encode_cbor_string_into(ELEMENT_VALUE, &mut vbuf);
             vbuf.extend_from_slice(&la.cbor_value);
 
             let len = vbuf.len();
             builder.push_raw_bytes(&vbuf);
-            builder.push_pad(zero, (96 - len) * 8);
+            builder.push_pad(zero, (V6_ATTRIBUTE_BYTES - len) * 8);
             builder.push_bits_len(len as u64, 8);
         }
     }
@@ -67,7 +94,10 @@ pub fn push_legacy_input_hash(
     push_legacy_input_attrs(&mut builder, version, attrs);
 
     builder.push_raw_bytes(now_bytes);
-    builder.push_pad(Gf2_128::from(2u128), (20 - now_bytes.len()) * 8);
+    builder.push_pad(
+        Gf2_128::from(2u128),
+        (TIMESTAMP_BYTES - now_bytes.len()) * 8,
+    );
 
     for &m in macs {
         builder.push_u128(m);
@@ -89,7 +119,9 @@ pub fn push_legacy_input_sig<N: Nat<4>>(
     builder.push_elt(&pk_x_elt);
     builder.push_elt(&pk_y_elt);
 
-    builder.push_nat_elt(device_sig_e);
+    // The full SHA-256 digest may exceed the P-256 base field modulus.
+    let digest = <RuntimeNat<4> as Nat<4>>::from_limbs(&device_sig_e.to_limbs());
+    builder.push_elt(&p256.reduce_nat(&digest));
 
     for &m in macs {
         builder.push_bits_len(m as u64, 64);
@@ -99,4 +131,42 @@ pub fn push_legacy_input_sig<N: Nat<4>>(
     builder.push_bits_len((av >> 64) as u64, 64);
 
     builder.into_inner()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_public_input_limits_match_circuit_encoding() {
+        let mut attr = RequestedAttribute {
+            namespace_id: Vec::new(),
+            id: vec![b'a'; 30],
+            cbor_value: vec![0; 64],
+        };
+        let now = "2026-12-01T00:00:00Z";
+        assert!(public_inputs_fit(7, std::slice::from_ref(&attr), now));
+        attr.id.push(b'a');
+        assert!(!public_inputs_fit(7, std::slice::from_ref(&attr), now));
+        attr.id.pop();
+        attr.cbor_value.push(0);
+        assert!(!public_inputs_fit(7, std::slice::from_ref(&attr), now));
+        attr.cbor_value.truncate(51);
+        assert!(public_inputs_fit(6, std::slice::from_ref(&attr), now));
+        attr.cbor_value.push(0);
+        assert!(!public_inputs_fit(6, std::slice::from_ref(&attr), now));
+        assert!(!public_inputs_fit(7, &[], "2026-12-01T00:00:00.0Z"));
+    }
+
+    #[test]
+    fn legacy_digest_encoding_reduces_modulo_the_field_prime() {
+        let p256 = P256Field::new();
+        let modulus = RuntimeNat::<4>::from_bytes_be(&[
+            0xff, 0xff, 0xff, 0xff, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+            0xff, 0xff, 0xff, 0xff,
+        ]);
+        let inputs = push_legacy_input_sig(&p256, p256.one(), p256.one(), &modulus, &[0; 6], 0);
+        assert_eq!(inputs[3], p256.zero());
+    }
 }
