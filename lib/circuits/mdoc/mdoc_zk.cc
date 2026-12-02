@@ -675,7 +675,7 @@ MdocVerifierErrorCode run_mdoc_verifier(
   std::unique_ptr<Circuit<Fp256Base>> c_sig;
   std::unique_ptr<Circuit<f_128>> c_hash;
   {
-    // CircuitReader owns the parsed data. Release the decompressed bytes
+    // The parsed circuits own their data. Release the decompressed bytes
     // before allocating proof buffers.
     std::vector<uint8_t> bytes;
     size_t full_size = decompress(bytes, bcp, bcsz);
